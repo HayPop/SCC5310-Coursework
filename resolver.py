@@ -24,6 +24,22 @@ def fqdn(name: str) -> str:
 
 def encode_name(name: str) -> bytes:
     """Encode an uncompressed QNAME. Provided as a starting point."""
+    position = 0
+    serialisedString = ""
+    labelLen = 0
+    label = ''
+    while position != len(name):
+        if name[position] != '.':
+            labelLen += 1
+            label += name[position]
+        else:
+            serialisedString += str(labelLen) + label
+            labelLen = 0
+            label = ''
+        position += 1
+
+    serialisedString += '0'
+    return serialisedString.encode('utf-8')
     raise NotImplementedError
 
 
