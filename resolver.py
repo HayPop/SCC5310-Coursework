@@ -24,22 +24,21 @@ def fqdn(name: str) -> str:
 
 def encode_name(name: str) -> bytes:
     """Encode an uncompressed QNAME. Provided as a starting point."""
+    name = fqdn(name)
     position = 0
-    serialisedString = ""
-    labelLen = 0
+    serialisedString = []
     label = ''
     while position != len(name):
         if name[position] != '.':
-            labelLen += 1
             label += name[position]
         else:
-            serialisedString += str(labelLen) + label
-            labelLen = 0
+            serialisedString.append(len(label).to_bytes() + label.encode())
             label = ''
         position += 1
 
-    serialisedString += '0'
-    return serialisedString.encode('utf-8')
+    serialisedString.append(int(0).to_bytes())
+    serialisedString_Bytes = b''.join(serialisedString)
+    return serialisedString_Bytes
     raise NotImplementedError
 
 
@@ -47,15 +46,17 @@ def decode_name(packet: bytes, offset: int) -> tuple[str, int]:
     """Decode a QNAME from PACKET starting at OFFSET.
     Return the decoded name and the offset of the next byte after the name.
     """
-    decodedQNAME = ''
-    decodedPacket = packet.decode('utf-8')
-    integers = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']
-    while decodedPacket[offset] != '0':
-        if decodedPacket[offset] not in integers:
-            decodedQNAME += decodedPacket[offset]
-        offset += 1
+    decodedQNAME_array = []
 
-    return (decodedQNAME, offset + 1)
+    while packet[offset] != 0:
+        stringStart = offset + 1
+        decodedQNAME_array.append(
+            (packet[stringStart:stringStart + packet[offset]]).decode())
+        offset += packet[offset] + 1
+
+    decodedQName = fqdn('.'.join(decodedQNAME_array))
+
+    return (decodedQName, offset + 1)
     raise NotImplementedError
 
 
