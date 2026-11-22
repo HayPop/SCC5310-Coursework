@@ -45,9 +45,17 @@ def encode_name(name: str) -> bytes:
 
 def decode_name(packet: bytes, offset: int) -> tuple[str, int]:
     """Decode a QNAME from PACKET starting at OFFSET.
-
     Return the decoded name and the offset of the next byte after the name.
     """
+    decodedQNAME = ''
+    decodedPacket = packet.decode('utf-8')
+    integers = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']
+    while decodedPacket[offset] != '0':
+        if decodedPacket[offset] not in integers:
+            decodedQNAME += decodedPacket[offset]
+        offset += 1
+
+    return (decodedQNAME, offset + 1)
     raise NotImplementedError
 
 
