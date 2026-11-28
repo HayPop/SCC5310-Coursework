@@ -49,9 +49,15 @@ def decode_name(packet: bytes, offset: int) -> tuple[str, int]:
     decodedQNAME_array = []
 
     while packet[offset] != 0:
-        decodedQNAME_array.append(
-            (packet[offset:offset + packet[offset]]).decode())
-        offset += packet[offset] + 1
+        if packet[offset] & 0xC0 < 192:
+            decodedQNAME_array.append(
+                (packet[offset + 1:offset + 1 + packet[offset]]).decode())
+            offset += packet[offset] + 1
+        else:
+            pointer = packet[offset + 1]
+            decodedQName, _ = decode_name(packet, pointer)
+            decodedQNAME_array.append(decodedQName)
+            return (fqdn('.'.join(decodedQNAME_array)), offset + 2)
 
     decodedQName = fqdn('.'.join(decodedQNAME_array))
 
@@ -63,10 +69,12 @@ def make_query(msg: DNSMessage) -> bytes:
     """Build a standard UDP DNS query with recursion disabled."""
     header = struct.pack("!HHHHHH", msg.ident, msg.flags,
                          len(msg.questions), len(msg.answers), len(msg.authority), len(msg.additional))
-    question = b""
-    question += encode_name(msg.questions[0]) + \
-        struct.pack("!HH", msg.questions[1], msg.questions[2])
-    query = header + question
+    for q in range(len(msg.questions)):
+        question = b""
+        question += encode_name(msg.questions[q].name)
+        question += struct.pack("!HH",
+                                msg.questions[q].type, msg.questions[q].cls)
+        query = header + question
     return query
     raise NotImplementedError
 
@@ -88,7 +96,7 @@ def query(server: str, name: str, qtype: int, timeout: float, ident: int = -1) -
     if ident == -1:
         ident = random.randrange(0, 65536)
     msg = DNSMessage(ident=ident, flags=0, questions=[
-                     DNSQuestion(fqdn(name), qtype)])
+        DNSQuestion(fqdn(name), qtype)])
 
     response = query_server(msg, timeout, server)
     reply = parse_response(response, msg.ident)
@@ -106,20 +114,20 @@ def parse_response(packet: bytes, expected_id: int):
     """
 
     ident, flags, questionCount, answerCount, authorityCount, additionalCount = struct.unpack(
-        "!HHHHHH", packet[:12])
+        "!HHHHHH", packet[:12])  # Unpack the header
     questions = []
     answers = []
     authorities = []
     additionals = []
     if expected_id == ident:
-        recordStart = 12
-        for question in range(questionCount):
-            QName, recordStart = decode_name(packet, recordStart)
+        offset = 12  # Starting position of question section
+        for question in range(questionCount):  # Loop through each question
+            QName, offset = decode_name(packet, offset)
             QType, QClass = struct.unpack(
-                "!HH", packet[recordStart:recordStart + 4])
+                "!HH", packet[offset:offset + 4])
             questions.append(DNSQuestion(QName, QType, QClass))
-            recordStart = recordStart + 4
-        for i in range(3):
+            offset = offset + 4
+        for i in range(3):  # Loop through each section
             if i == 0:
                 recordCount = answerCount
             elif i == 1:
@@ -127,49 +135,51 @@ def parse_response(packet: bytes, expected_id: int):
             else:
                 recordCount = additionalCount
 
+            # Loop through each record in the current sections
             for record in range(recordCount):
-                name, offset = decode_name(packet, recordStart)
-                type, answerClass, ttl, rdLength = struct.unpack(
+                name, offset = decode_name(packet, offset)
+                type, rClass, ttl, rdLength = struct.unpack(
                     "!HHIH", packet[offset: offset + 10])
                 rData_start = offset + 10
                 rData = ""
                 match type:
                     case 1:
                         rData = []
-                        i = 0
-                        for i in range(4):
+                        pos = 0
+                        for pos in range(4):
                             rData.append(
-                                (packet[rData_start:rData_start + i]).decode())
-                        rData = fqdn('.'.join(rData))
+                                (str(packet[rData_start + pos])))
+                        rData = '.'.join(rData)
                     case 2:
                         rData, _ = decode_name(packet, rData_start)
                     case 5:
                         rData, _ = decode_name(packet, rData_start)
                     case 16:
                         pos = rData_start
-                        while i < rData_start + rdLength:
+                        while pos < rData_start + rdLength:
                             rData += (packet[pos + 1:pos +
-                                      1 + packet[i]]).decode()
-                            pos += packet[i] + 1
+                                             1 + packet[pos]]).decode()
+                            pos += packet[pos] + 1
                     case 15:
                         rData = (struct.unpack("!H", packet[rData_start: rData_start + 2])[0], decode_name(
                             packet, rData_start + 2)[0])
                     case _:
                         rData = packet[rData_start: rData_start + rdLength]
-                recordStart = rData_start + rdLength
-                if i == 0:
+                offset = rData_start + rdLength
+                if i == 0:  # Check which record to contruct
                     answers.append(
-                        DNSRecord(name, type, rData, answerClass, ttl))
+                        DNSRecord(name, type, rData, rClass, ttl))
                 elif i == 1:
                     authorities.append(
-                        DNSRecord(name, type, rData, answerClass, ttl))
+                        DNSRecord(name, type, rData, rClass, ttl))
                 else:
                     additionals.append(
-                        DNSRecord(name, type, rData, answerClass, ttl))
-        else:
-            raise ValueError("Invalid ID")
-        message = DNSMessage(ident, flags, answers, authorities, additionals)
-        return message
+                        DNSRecord(name, type, rData, rClass, ttl))
+    else:
+        raise ValueError("Invalid ID")
+    message = DNSMessage(ident, flags, questions, answers,
+                         authorities, additionals)
+    return message
     raise NotImplementedError
 
 
