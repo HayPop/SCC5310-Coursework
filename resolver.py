@@ -49,16 +49,21 @@ def decode_name(packet: bytes, offset: int) -> tuple[str, int]:
     decodedQNAME_array = []
 
     while packet[offset] != 0:
-        if packet[offset] & 0xC0 < 192:
+        if packet[offset] & 0xC0 == 192:
             decodedQNAME_array.append(
                 (packet[offset + 1:offset + 1 + packet[offset]]).decode())
             offset += packet[offset] + 1
         else:
-            pointer = packet[offset + 1]
-            decodedQName, _ = decode_name(packet, pointer)
-            decodedQNAME_array.append(decodedQName)
-            return (fqdn('.'.join(decodedQNAME_array)), offset + 2)
-
+            pointer = ((packet[offset:offset + 1] & 0x3F)
+                       >> 8) + packet[offset + 1]
+            if pointer >= len(packet):
+                raise ValueError("Pointer exceeds packet length")
+            elif pointer == offset:
+                raise ValueError("Pointer points to itself")
+            else:
+                decodedQName, _ = decode_name(packet, pointer)
+                decodedQNAME_array.append(decodedQName)
+                return (fqdn('.'.join(decodedQNAME_array)), offset + 2)
     decodedQName = fqdn('.'.join(decodedQNAME_array))
 
     return (decodedQName, offset + 1)
@@ -69,8 +74,8 @@ def make_query(msg: DNSMessage) -> bytes:
     """Build a standard UDP DNS query with recursion disabled."""
     header = struct.pack("!HHHHHH", msg.ident, msg.flags,
                          len(msg.questions), len(msg.answers), len(msg.authority), len(msg.additional))
+    question = b""
     for q in range(len(msg.questions)):
-        question = b""
         question += encode_name(msg.questions[q].name)
         question += struct.pack("!HH",
                                 msg.questions[q].type, msg.questions[q].cls)
@@ -83,9 +88,22 @@ def query_server(msg: DNSMessage, timeout: float, server: str) -> bytes:
     """Send one UDP query to SERVER and return the raw response bytes."""
     data = make_query(msg)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.sendto(data, (server, 53))
-        response, _ = sock.recvfrom(4096)
-    return response
+        sock.settimeout(timeout)
+        for tries in range(4):
+            try:
+                sock.sendto(data, (server, 53))
+                response, _ = sock.recvfrom(4096)
+                flags, _, answerCount = struct.unpack("!HHH", response[2:8])
+                if flags & 0xF == 3:
+                    print(f"Name does not exist")
+                elif (flags & 0xF == 0) and (answerCount == 0):
+                    print(
+                        f"{msg.questions} exists but has not record of the requested type")
+                return response
+            except TimeoutError:
+                print("Packet timed out")
+        raise TimeoutError(
+            "No response after 4 attempts at communicating with server")
 
 
 def query(server: str, name: str, qtype: int, timeout: float, ident: int = -1) -> DNSMessage:
