@@ -49,13 +49,13 @@ def decode_name(packet: bytes, offset: int) -> tuple[str, int]:
     decodedQNAME_array = []
 
     while packet[offset] != 0:
-        if packet[offset] & 0xC0 == 192:
+        if packet[offset] & 0xC0 != 192:
             decodedQNAME_array.append(
                 (packet[offset + 1:offset + 1 + packet[offset]]).decode())
             offset += packet[offset] + 1
         else:
-            pointer = ((packet[offset:offset + 1] & 0x3F)
-                       >> 8) + packet[offset + 1]
+            pointer = ((packet[offset] & 0x3F)
+                       << 8) + packet[offset + 1]
             if pointer >= len(packet):
                 raise ValueError("Pointer exceeds packet length")
             elif pointer == offset:
@@ -93,15 +93,9 @@ def query_server(msg: DNSMessage, timeout: float, server: str) -> bytes:
             try:
                 sock.sendto(data, (server, 53))
                 response, _ = sock.recvfrom(4096)
-                flags, _, answerCount = struct.unpack("!HHH", response[2:8])
-                if flags & 0xF == 3:
-                    print(f"Name does not exist")
-                elif (flags & 0xF == 0) and (answerCount == 0):
-                    print(
-                        f"{msg.questions} exists but has not record of the requested type")
                 return response
             except TimeoutError:
-                print("Packet timed out")
+                pass
         raise TimeoutError(
             "No response after 4 attempts at communicating with server")
 
@@ -109,7 +103,8 @@ def query_server(msg: DNSMessage, timeout: float, server: str) -> bytes:
 def query(server: str, name: str, qtype: int, timeout: float, ident: int = -1) -> DNSMessage:
     """Send ONE query for NAME and QTYPE to SERVER and return the parsed reply.
 
-    Recursion desired is off. If IDENT is -1 a random identifier is used.
+    Recursion desired is off.
+    If IDENT is -1 a random identifier is used.
     """
     if ident == -1:
         ident = random.randrange(0, 65536)
@@ -208,6 +203,48 @@ def resolve_iteratively(name: str, qtype: int, root: str, timeout: float = 2.0,
     Follow referrals using glue A records. Handle timeouts and NXDOMAIN/NODATA responses. Return the list of final answer DNSRecord objects.
     With TRACE, print each query and referral step.
     """
+
+    reply = query(root, name, qtype, timeout)  # Query root server
+    nameServer = ''
+    for server in range(4):
+        # Initialise loop to loop check all 4 servers
+        glueIP = ''
+        referrals = []
+        if reply.flags & 0xF != 3:  # Check if name exists
+            if ((reply.flags & 0xF) == 0) and (len(reply.answers) == 0):
+                for i in range(len(reply.authority)):  # Loop through authority records
+                    # Check if authority record has a glue record
+                    for j in range(len(reply.additional)):
+                        print(
+                            f"{reply.authority[i].value} and {reply.additional[j].name}")
+                        print(reply.authority[i].value ==
+                              reply.additional[j].name)
+                        # Store referrals for terminal output
+                        referrals.append(reply.additional[i].value)
+                        # Valid glue record
+                        if (reply.authority[i].value == reply.additional[j].name) and (reply.additional[j].value is not None) and (glueIP == '') and reply.additional[j].type == 1:
+                            # Store the glue record's IP
+                            nameServer = reply.additional[j].name
+                            glueIP = reply.additional[i].value
+                            # print(f"{nameServer}, YES")
+                        else:
+                            raise DNSError(
+                                f"missing glue for {reply.authority[i].name}, {reply.additional[j].name} has no address in the referral")
+                if trace == True:
+                    print(f"REFERRALS: {referrals} \n")
+                    # Query the server with glue records IP
+                    # print the query sent
+                    print(f"TRACE QUERY:({glueIP}, {name}, {qtype})")
+                try:
+                    reply = query(glueIP, name, qtype, timeout)
+                except TimeoutError:
+                    raise DNSError(f"{nameServer} does not exist")
+            else:
+                return reply.answers
+        else:
+            raise DNSError(f"DOMAIN NAME:{name} DOES NOT EXIST")
+    return None
+
     raise NotImplementedError
 
 
@@ -230,6 +267,11 @@ def main() -> int:
             response = query(args.server, args.name,
                              QTYPE[args.type], args.timeout)
             print(str(response))
+            if response.flags & 0xF == 3:
+                print(f"{args.name} DOES NOT EXIST")
+            elif ((response.flags & 0xF) == 0) and (len(response.answers) == 0):
+                print(
+                    f"{args.name} exists but has not record of the requested type {args.type}")
         else:
             records = resolve_iteratively(
                 args.name, QTYPE[args.type], args.root, args.timeout, args.trace)
